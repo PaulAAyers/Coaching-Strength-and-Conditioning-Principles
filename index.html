@@ -738,40 +738,91 @@ to have a season summary and evaluation on file in the athletic office. Develop 
   const partIndicator = document.getElementById('breadcrumb-current-section');
   if (!partHeads.length || !partIndicator) return;
   let scheduled = false;
+  let resizePending = false;
+  let activeIndex = -1;
+  let lastScrollY = window.scrollY;
+
+  function partForTarget(target) {
+    if (!target) return -1;
+    if (target.id === 'course-top' || target.id === 'main-content') return 0;
+    const section = target.closest('.course-section');
+    return section ? partHeads.indexOf(section.querySelector('h2.page-title')) : -1;
+  }
+  function hashTarget() {
+    try { return document.getElementById(decodeURIComponent(location.hash.slice(1))); }
+    catch { return null; }
+  }
 
   function updateNavHeight() {
     document.documentElement.style.setProperty('--breadcrumb-height', nav.offsetHeight + 'px');
     document.documentElement.style.setProperty('--breadcrumb-bottom', Math.ceil(nav.getBoundingClientRect().bottom + 7) + 'px');
   }
   function currentPart() {
-    const threshold = getComputedStyle(nav).position === 'sticky' ? Math.max(24, nav.getBoundingClientRect().bottom + 24) : 24;
+    // Match the actual CSS anchor offset (including responsive overrides).
+    // Allow for fractional layout pixels and a small activation buffer.
+    const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    const stickyBottom = getComputedStyle(nav).position === 'sticky'
+      ? Math.max(0, nav.getBoundingClientRect().bottom) : 0;
+    const threshold = Math.max(padding, stickyBottom) + 6;
     let index = 0;
     partHeads.forEach((heading, i) => {
       if (heading.getBoundingClientRect().top <= threshold) index = i;
     });
-    if (window.scrollY > 0 && Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 1) return partHeads.length - 1;
+    // The last heading may not reach the activation line in a tall viewport.
+    const atBottom = window.scrollY > 0 &&
+      Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 1;
+    if (atBottom && partHeads[partHeads.length - 1].getBoundingClientRect().top < window.innerHeight) {
+      return partHeads.length - 1;
+    }
     return index;
   }
-  function updatePartIndicator() {
-    const index = currentPart();
-    partIndicator.textContent = partHeads[index].textContent.trim();
-    const activeId = partHeads[index].id;
+  function setActivePart(index) {
+    if (index < 0 || index >= partHeads.length || activeIndex === index) return;
+    activeIndex = index;
+    const heading = partHeads[index];
+    partIndicator.textContent = heading.textContent.trim();
     nav.querySelectorAll('#jump-to-section .breadcrumb-links a').forEach(a => {
-      if (a.getAttribute('href') === '#' + activeId) {
-        a.setAttribute('aria-current','location');
+      if (a.getAttribute('href') === '#' + heading.id) {
+        a.setAttribute('aria-current', 'location');
       } else {
         a.removeAttribute('aria-current');
       }
     });
+    // A longer section title can wrap and change the sticky header's height.
+    updateNavHeight();
   }
-  function scheduleUpdate() {
+  function scheduleUpdate(event) {
+    if (event && event.type === 'resize') resizePending = true;
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
+      const resized = resizePending;
+      resizePending = false;
       updateNavHeight();
-      updatePartIndicator();
+      const y = window.scrollY;
+      const index = currentPart();
+      // Do not let changes in the breadcrumb's own height reverse the
+      // active section without a corresponding change in scroll direction.
+      if (resized || activeIndex < 0 ||
+          (y > lastScrollY && index > activeIndex) ||
+          (y < lastScrollY && index < activeIndex)) {
+        setActivePart(index);
+      }
+      lastScrollY = y;
     });
+  }
+  function syncHash() {
+    updateNavHeight();
+    const target = hashTarget();
+    const index = partForTarget(target);
+    const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    const nearAnchor = target &&
+      Math.abs(target.getBoundingClientRect().top - padding) <= Math.max(12, nav.offsetHeight);
+    // On history traversal the old URL fragment and restored scroll location
+    // can differ. Use the actual visible section unless the anchor is nearby.
+    setActivePart(index !== -1 && nearAnchor ? index : currentPart());
+    lastScrollY = window.scrollY;
   }
   menus.forEach(menu => {
     menu.addEventListener('toggle', () => {
@@ -779,18 +830,19 @@ to have a season summary and evaluation on file in the athletic office. Develop 
     });
   });
   nav.querySelectorAll('.breadcrumb-panel a[href^="#"]').forEach(a => {
-    a.addEventListener('click', () => {
+    a.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       menus.forEach(menu => { menu.open = false; });
       const target = document.getElementById(a.getAttribute('href').slice(1));
+      const index = partForTarget(target);
+      if (index !== -1) setActivePart(index);
+      updateNavHeight();
       if (target) {
-        partIndicator.textContent = target.textContent.trim();
-        updateNavHeight();
-      }
-      if (target) {
-        // Let native hash navigation scroll the target; focus it for screen readers.
+        // Native hash navigation retains browser history and uses the
+        // updated scroll padding. Focus the linked heading without scrolling again.
         requestAnimationFrame(() => target.focus({preventScroll: true}));
       }
-      scheduleUpdate();
     });
   });
   document.addEventListener('click', event => {
@@ -814,16 +866,23 @@ to have a season summary and evaluation on file in the athletic office. Develop 
     }
   });
   document.querySelectorAll('a.skip-link, a.breadcrumb-home').forEach(a => {
-    a.addEventListener('click', () => requestAnimationFrame(() => {
-      const target=document.querySelector(a.hash);
-      if(target) target.focus({preventScroll:true});
-    }));
+    a.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      setActivePart(0);
+      updateNavHeight();
+      requestAnimationFrame(() => {
+        const target = document.querySelector(a.hash);
+        if (target) target.focus({preventScroll: true});
+      });
+    });
   });
   window.addEventListener('scroll', scheduleUpdate, {passive:true});
   window.addEventListener('resize', scheduleUpdate);
-  window.addEventListener('hashchange', scheduleUpdate);
+  window.addEventListener('hashchange', syncHash);
   updateNavHeight();
-  updatePartIndicator();
+  const initialPart = partForTarget(hashTarget());
+  setActivePart(initialPart === -1 ? currentPart() : initialPart);
 })();
 </script></body>
 </html>
